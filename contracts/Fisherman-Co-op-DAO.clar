@@ -9,6 +9,12 @@
 (define-constant ERR_VOTING_ACTIVE (err u107))
 (define-constant ERR_INSUFFICIENT_QUOTA (err u108))
 (define-constant ERR_INVALID_AMOUNT (err u109))
+(define-constant ERR_REPUTATION_OVERFLOW (err u110))
+(define-constant REPUTATION_DECAY_THRESHOLD u1000)
+(define-constant REPUTATION_DECAY_AMOUNT u10)
+(define-constant REPUTATION_PROPOSAL_BONUS u25)
+(define-constant REPUTATION_VOTE_BONUS u10)
+(define-constant REPUTATION_QUOTA_BONUS u5)
 
 (define-data-var next-proposal-id uint u1)
 (define-data-var total-quota uint u10000)
@@ -173,7 +179,9 @@
       (ok true)
     )
   )
-)(define-public (update-quota-allocation (member principal) (new-allocation uint))
+)
+
+(define-public (update-quota-allocation (member principal) (new-allocation uint))
   (let (
     (caller tx-sender)
     (member-data (unwrap! (map-get? members member) ERR_NOT_MEMBER))
@@ -235,4 +243,110 @@
     member-data (get active member-data)
     false
   )
+)
+
+
+(define-map member-reputation principal
+  {
+    current-reputation: uint,
+    last-activity-block: uint,
+    total-proposals-created: uint,
+    total-votes-cast: uint,
+    lifetime-reputation: uint
+  }
+)
+
+(define-private (initialize-reputation (member principal))
+  (if (is-none (map-get? member-reputation member))
+    (map-set member-reputation member
+      {
+        current-reputation: u100,
+        last-activity-block: stacks-block-height,
+        total-proposals-created: u0,
+        total-votes-cast: u0,
+        lifetime-reputation: u100
+      }
+    )
+    false
+  )
+)
+
+(define-private (apply-reputation-decay (member principal))
+  (match (map-get? member-reputation member)
+    reputation-data
+    (let ((blocks-since-activity (- stacks-block-height (get last-activity-block reputation-data))))
+      (if (> blocks-since-activity REPUTATION_DECAY_THRESHOLD)
+        (let ((decay-cycles (/ blocks-since-activity REPUTATION_DECAY_THRESHOLD))
+              (total-decay (* decay-cycles REPUTATION_DECAY_AMOUNT))
+              (new-reputation (if (> (get current-reputation reputation-data) total-decay)
+                                (- (get current-reputation reputation-data) total-decay)
+                                u0)))
+          (map-set member-reputation member
+            (merge reputation-data {current-reputation: new-reputation})
+          )
+        )
+        false
+      )
+    )
+    false
+  )
+)
+
+(define-public (award-reputation-for-proposal (member principal))
+  (begin
+    (initialize-reputation member)
+    (apply-reputation-decay member)
+    (match (map-get? member-reputation member)
+      reputation-data
+      (let ((new-reputation (+ (get current-reputation reputation-data) REPUTATION_PROPOSAL_BONUS))
+            (new-lifetime (+ (get lifetime-reputation reputation-data) REPUTATION_PROPOSAL_BONUS)))
+        (asserts! (< new-reputation u1000000) ERR_REPUTATION_OVERFLOW)
+        (map-set member-reputation member
+          (merge reputation-data
+            {
+              current-reputation: new-reputation,
+              last-activity-block: stacks-block-height,
+              total-proposals-created: (+ (get total-proposals-created reputation-data) u1),
+              lifetime-reputation: new-lifetime
+            }
+          )
+        )
+        (ok new-reputation)
+      )
+      (err u100)
+    )
+  )
+)
+
+(define-public (award-reputation-for-vote (member principal))
+  (begin
+    (initialize-reputation member)
+    (apply-reputation-decay member)
+    (match (map-get? member-reputation member)
+      reputation-data
+      (let ((new-reputation (+ (get current-reputation reputation-data) REPUTATION_VOTE_BONUS))
+            (new-lifetime (+ (get lifetime-reputation reputation-data) REPUTATION_VOTE_BONUS)))
+        (map-set member-reputation member
+          (merge reputation-data
+            {
+              current-reputation: new-reputation,
+              last-activity-block: stacks-block-height,
+              total-votes-cast: (+ (get total-votes-cast reputation-data) u1),
+              lifetime-reputation: new-lifetime
+            }
+          )
+        )
+        (ok new-reputation)
+      )
+      (err u100)
+    )
+  )
+)
+
+(define-read-only (get-member-reputation (member principal))
+  (map-get? member-reputation member)
+)
+
+(define-read-only (get-reputation-leaderboard)
+  (ok "Use off-chain indexing to query top reputation holders")
 )
