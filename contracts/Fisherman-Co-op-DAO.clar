@@ -16,6 +16,12 @@
 (define-constant REPUTATION_VOTE_BONUS u10)
 (define-constant REPUTATION_QUOTA_BONUS u5)
 
+(define-constant ERR_SEASON_CLOSED (err u111))
+(define-constant ERR_INVALID_SEASON_DATES (err u112))
+
+(define-data-var current-season-id uint u1)
+(define-data-var season-open bool false)
+
 (define-data-var next-proposal-id uint u1)
 (define-data-var total-quota uint u10000)
 (define-data-var used-quota uint u0)
@@ -349,4 +355,79 @@
 
 (define-read-only (get-reputation-leaderboard)
   (ok "Use off-chain indexing to query top reputation holders")
+)
+
+
+(define-map fishing-seasons uint
+  {
+    season-name: (string-ascii 50),
+    start-block: uint,
+    end-block: uint,
+    quota-multiplier: uint,
+    active: bool,
+    created-by: principal
+  }
+)
+
+(define-public (create-fishing-season (name (string-ascii 50)) (start-block uint) (end-block uint) (quota-multiplier uint))
+  (let (
+    (caller tx-sender)
+    (season-id (var-get current-season-id))
+  )
+    (asserts! (is-eq caller CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (> end-block start-block) ERR_INVALID_SEASON_DATES)
+    (asserts! (> quota-multiplier u0) ERR_INVALID_AMOUNT)
+    (map-set fishing-seasons season-id
+      {
+        season-name: name,
+        start-block: start-block,
+        end-block: end-block,
+        quota-multiplier: quota-multiplier,
+        active: false,
+        created-by: caller
+      }
+    )
+    (var-set current-season-id (+ season-id u1))
+    (ok season-id)
+  )
+)
+
+(define-public (activate-season (season-id uint))
+  (let (
+    (caller tx-sender)
+    (season-data (unwrap! (map-get? fishing-seasons season-id) ERR_PROPOSAL_NOT_FOUND))
+  )
+    (asserts! (is-eq caller CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (<= (get start-block season-data) stacks-block-height) ERR_INVALID_SEASON_DATES)
+    (asserts! (> (get end-block season-data) stacks-block-height) ERR_INVALID_SEASON_DATES)
+    (map-set fishing-seasons season-id
+      (merge season-data {active: true})
+    )
+    (var-set season-open true)
+    (try! (reset-quota-usage))
+    (ok true)
+  )
+)
+
+(define-public (close-current-season)
+  (let ((caller tx-sender))
+    (asserts! (is-eq caller CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (var-set season-open false)
+    (ok true)
+  )
+)
+
+(define-read-only (get-current-season-status)
+  {
+    season-open: (var-get season-open),
+    current-block: stacks-block-height
+  }
+)
+
+(define-read-only (get-season-info (season-id uint))
+  (map-get? fishing-seasons season-id)
+)
+
+(define-read-only (is-fishing-allowed)
+  (var-get season-open)
 )
