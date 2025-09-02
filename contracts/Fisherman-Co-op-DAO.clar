@@ -16,6 +16,12 @@
 (define-constant REPUTATION_VOTE_BONUS u10)
 (define-constant REPUTATION_QUOTA_BONUS u5)
 
+(define-constant ERR_CATCH_NOT_FOUND (err u113))
+(define-constant ERR_ALREADY_VERIFIED (err u114))
+(define-constant ERR_INVALID_QUALITY_SCORE (err u115))
+
+(define-data-var next-catch-id uint u1)
+
 (define-constant ERR_SEASON_CLOSED (err u111))
 (define-constant ERR_INVALID_SEASON_DATES (err u112))
 
@@ -430,4 +436,123 @@
 
 (define-read-only (is-fishing-allowed)
   (var-get season-open)
+)
+
+(define-map catch-logs uint
+  {
+    fisherman: principal,
+    fish-type: (string-ascii 30),
+    weight: uint,
+    quota-used: uint,
+    location: (string-ascii 50),
+    catch-block: uint,
+    verified: bool,
+    quality-score: uint,
+    verifier-count: uint
+  }
+)
+
+(define-map quality-verifications {catch-id: uint, verifier: principal}
+  {
+    quality-rating: uint,
+    verified-at: uint,
+    notes: (string-ascii 100)
+  }
+)
+
+(define-map member-catch-stats principal
+  {
+    total-catches: uint,
+    total-weight: uint,
+    average-quality: uint,
+    verified-catches: uint
+  }
+)
+
+(define-public (log-catch (fish-type (string-ascii 30)) (weight uint) (quota-used uint) (location (string-ascii 50)))
+  (let (
+    (caller tx-sender)
+    (catch-id (var-get next-catch-id))
+    (member-data (unwrap! (map-get? members caller) ERR_NOT_MEMBER))
+  )
+    (asserts! (get active member-data) ERR_NOT_AUTHORIZED)
+    (asserts! (> weight u0) ERR_INVALID_AMOUNT)
+    (asserts! (> quota-used u0) ERR_INVALID_AMOUNT)
+    
+    (map-set catch-logs catch-id
+      {
+        fisherman: caller,
+        fish-type: fish-type,
+        weight: weight,
+        quota-used: quota-used,
+        location: location,
+        catch-block: stacks-block-height,
+        verified: false,
+        quality-score: u0,
+        verifier-count: u0
+      }
+    )
+    
+    (let ((current-stats (default-to {total-catches: u0, total-weight: u0, average-quality: u0, verified-catches: u0} (map-get? member-catch-stats caller))))
+      (map-set member-catch-stats caller
+        {
+          total-catches: (+ (get total-catches current-stats) u1),
+          total-weight: (+ (get total-weight current-stats) weight),
+          average-quality: (get average-quality current-stats),
+          verified-catches: (get verified-catches current-stats)
+        }
+      )
+    )
+    
+    (var-set next-catch-id (+ catch-id u1))
+    (ok catch-id)
+  )
+)
+
+(define-public (verify-catch-quality (catch-id uint) (quality-rating uint) (notes (string-ascii 100)))
+  (let (
+    (caller tx-sender)
+    (catch-data (unwrap! (map-get? catch-logs catch-id) ERR_CATCH_NOT_FOUND))
+    (member-data (unwrap! (map-get? members caller) ERR_NOT_MEMBER))
+  )
+    (asserts! (get active member-data) ERR_NOT_AUTHORIZED)
+    (asserts! (not (is-eq caller (get fisherman catch-data))) ERR_NOT_AUTHORIZED)
+    (asserts! (<= quality-rating u100) ERR_INVALID_QUALITY_SCORE)
+    (asserts! (is-none (map-get? quality-verifications {catch-id: catch-id, verifier: caller})) ERR_ALREADY_VERIFIED)
+    
+    (map-set quality-verifications {catch-id: catch-id, verifier: caller}
+      {
+        quality-rating: quality-rating,
+        verified-at: stacks-block-height,
+        notes: notes
+      }
+    )
+    
+    (let ((new-verifier-count (+ (get verifier-count catch-data) u1))
+          (new-quality-total (+ (* (get quality-score catch-data) (get verifier-count catch-data)) quality-rating))
+          (new-average-quality (/ new-quality-total new-verifier-count)))
+      (map-set catch-logs catch-id
+        (merge catch-data
+          {
+            quality-score: new-average-quality,
+            verifier-count: new-verifier-count,
+            verified: (>= new-verifier-count u3)
+          }
+        )
+      )
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-catch-log (catch-id uint))
+  (map-get? catch-logs catch-id)
+)
+
+(define-read-only (get-member-catch-stats (member principal))
+  (map-get? member-catch-stats member)
+)
+
+(define-read-only (get-catch-verification (catch-id uint) (verifier principal))
+  (map-get? quality-verifications {catch-id: catch-id, verifier: verifier})
 )
