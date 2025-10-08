@@ -20,6 +20,10 @@
 (define-constant ERR_ALREADY_VERIFIED (err u114))
 (define-constant ERR_INVALID_QUALITY_SCORE (err u115))
 
+(define-constant ERR_INVALID_DELEGATION_PERIOD (err u116))
+(define-constant ERR_SELF_DELEGATION (err u117))
+(define-constant ERR_NO_ACTIVE_DELEGATION (err u118))
+
 (define-data-var next-catch-id uint u1)
 
 (define-constant ERR_SEASON_CLOSED (err u111))
@@ -555,4 +559,85 @@
 
 (define-read-only (get-catch-verification (catch-id uint) (verifier principal))
   (map-get? quality-verifications {catch-id: catch-id, verifier: verifier})
+)
+
+
+(define-map member-delegations principal
+  {
+    delegate: principal,
+    expires-at-block: uint,
+    can-vote: bool,
+    can-use-quota: bool,
+    delegated-at: uint
+  }
+)
+
+(define-public (delegate-rights (delegate-to principal) (duration-blocks uint) (allow-voting bool) (allow-quota bool))
+  (let (
+    (caller tx-sender)
+    (delegator-data (unwrap! (map-get? members caller) ERR_NOT_MEMBER))
+    (delegate-data (unwrap! (map-get? members delegate-to) ERR_NOT_MEMBER))
+  )
+    (asserts! (get active delegator-data) ERR_NOT_AUTHORIZED)
+    (asserts! (get active delegate-data) ERR_NOT_AUTHORIZED)
+    (asserts! (not (is-eq caller delegate-to)) ERR_SELF_DELEGATION)
+    (asserts! (> duration-blocks u0) ERR_INVALID_DELEGATION_PERIOD)
+    
+    (map-set member-delegations caller
+      {
+        delegate: delegate-to,
+        expires-at-block: (+ stacks-block-height duration-blocks),
+        can-vote: allow-voting,
+        can-use-quota: allow-quota,
+        delegated-at: stacks-block-height
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (revoke-delegation)
+  (let ((caller tx-sender))
+    (asserts! (is-some (map-get? member-delegations caller)) ERR_NO_ACTIVE_DELEGATION)
+    (map-delete member-delegations caller)
+    (ok true)
+  )
+)
+
+(define-public (vote-as-delegate (delegator principal) (proposal-id uint) (vote-for bool))
+  (let (
+    (caller tx-sender)
+    (delegation (unwrap! (map-get? member-delegations delegator) ERR_NO_ACTIVE_DELEGATION))
+    (proposal (unwrap! (map-get? proposals proposal-id) ERR_PROPOSAL_NOT_FOUND))
+  )
+    (asserts! (is-eq caller (get delegate delegation)) ERR_NOT_AUTHORIZED)
+    (asserts! (< stacks-block-height (get expires-at-block delegation)) ERR_VOTING_ENDED)
+    (asserts! (get can-vote delegation) ERR_NOT_AUTHORIZED)
+    (asserts! (< stacks-block-height (get voting-ends proposal)) ERR_VOTING_ENDED)
+    (asserts! (is-none (map-get? votes {proposal-id: proposal-id, voter: delegator})) ERR_ALREADY_VOTED)
+    
+    (map-set votes {proposal-id: proposal-id, voter: delegator} vote-for)
+    
+    (if vote-for
+      (map-set proposals proposal-id (merge proposal {votes-for: (+ (get votes-for proposal) u1)}))
+      (map-set proposals proposal-id (merge proposal {votes-against: (+ (get votes-against proposal) u1)}))
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-delegation (member principal))
+  (match (map-get? member-delegations member)
+    delegation (if (>= stacks-block-height (get expires-at-block delegation))
+                 none
+                 (some delegation))
+    none
+  )
+)
+
+(define-read-only (is-active-delegate (delegator principal) (potential-delegate principal))
+  (match (get-delegation delegator)
+    delegation (is-eq (get delegate delegation) potential-delegate)
+    false
+  )
 )
