@@ -29,6 +29,14 @@
 (define-constant ERR_SEASON_CLOSED (err u111))
 (define-constant ERR_INVALID_SEASON_DATES (err u112))
 
+(define-constant ERR_CONTRACT_PAUSED (err u119))
+(define-constant ERR_PAUSE_COOLDOWN_ACTIVE (err u120))
+(define-constant MINIMUM_PAUSE_DURATION u144)
+
+(define-data-var contract-paused bool false)
+(define-data-var last-pause-block uint u0)
+(define-data-var pause-initiated-at uint u0)
+
 (define-data-var current-season-id uint u1)
 (define-data-var season-open bool false)
 
@@ -640,4 +648,46 @@
     delegation (is-eq (get delegate delegation) potential-delegate)
     false
   )
+)
+
+(define-public (emergency-pause)
+  (let ((caller tx-sender))
+    (asserts! (is-eq caller CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (not (var-get contract-paused)) ERR_NOT_AUTHORIZED)
+    (var-set contract-paused true)
+    (var-set pause-initiated-at stacks-block-height)
+    (ok true)
+  )
+)
+
+(define-public (resume-operations)
+  (let (
+    (caller tx-sender)
+    (blocks-since-pause (- stacks-block-height (var-get pause-initiated-at)))
+  )
+    (asserts! (is-eq caller CONTRACT_OWNER) ERR_NOT_AUTHORIZED)
+    (asserts! (var-get contract-paused) ERR_NOT_AUTHORIZED)
+    (asserts! (>= blocks-since-pause MINIMUM_PAUSE_DURATION) ERR_PAUSE_COOLDOWN_ACTIVE)
+    (var-set contract-paused false)
+    (var-set last-pause-block stacks-block-height)
+    (ok true)
+  )
+)
+
+(define-read-only (get-pause-status)
+  {
+    is-paused: (var-get contract-paused),
+    pause-initiated-at: (var-get pause-initiated-at),
+    blocks-until-resume: (if (var-get contract-paused)
+                            (let ((elapsed (- stacks-block-height (var-get pause-initiated-at))))
+                              (if (>= elapsed MINIMUM_PAUSE_DURATION)
+                                u0
+                                (- MINIMUM_PAUSE_DURATION elapsed)))
+                            u0),
+    last-pause-block: (var-get last-pause-block)
+  }
+)
+
+(define-private (check-not-paused)
+  (ok (asserts! (not (var-get contract-paused)) ERR_CONTRACT_PAUSED))
 )
